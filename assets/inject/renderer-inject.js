@@ -6948,6 +6948,117 @@
     }
   }
 
+  function isThreadMissingResult(result) {
+    const message = String(result?.message || "");
+    return result?.status === "failed" && message.includes("Thread not found in local storage");
+  }
+
+  async function removeOrphanedProjectedRow(row, button, ref) {
+    await setProjectlessThreadIds(ref, "remove").catch(() => {});
+    await clearThreadWorkspaceHints(ref).catch(() => {});
+    removeDeletedRow(row, button, ref);
+  }
+
+  function rowHostId(row) {
+    return String(row?.getAttribute?.("data-app-action-sidebar-thread-host-id") || "").trim();
+  }
+
+  function isRemoteHostRow(row) {
+    const hostId = rowHostId(row);
+    return !!hostId && hostId !== "local";
+  }
+
+  function electronConversationId(ref) {
+    return projectMoveSessionKey(ref?.session_id || "");
+  }
+
+  function electronCommandUnsupported(error) {
+    const message = String(error?.message || error || "");
+    return /not implemented|unsupported|method not found|thread\/delete/i.test(message);
+  }
+
+  function nativeArchiveButtonFromRow(row) {
+    return [...row.querySelectorAll("button,[role='button']")].find((node) => {
+      if (node.classList?.contains(buttonClass)) return false;
+      const label = `${node.getAttribute("aria-label") || ""} ${node.getAttribute("title") || ""} ${node.textContent || ""}`;
+      return /归档对话|Archive conversation/i.test(label);
+    }) || null;
+  }
+
+  function archiveRemoteRowFallback(row) {
+    const archiveButton = nativeArchiveButtonFromRow(row);
+    if (!archiveButton) return false;
+    archiveButton.click();
+    return true;
+  }
+
+  function postElectronCommand(command, payload, timeoutMs = 20000) {
+    const bridge = window.electronBridge;
+    if (!bridge || typeof bridge.sendMessageFromView !== "function") {
+      return Promise.reject(new Error("当前 Codex 窗口没有可用的 Electron bridge"));
+    }
+    const requestId = globalThis.crypto?.randomUUID?.() || `codex-plus-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const url = `vscode://codex/${command}`;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener("message", handleMessage);
+        clearTimeout(timer);
+      };
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        fn(value);
+      };
+      const handleMessage = (event) => {
+        const data = event?.data;
+        if (data?.type !== "fetch-response" || data.requestId !== requestId) return;
+        if (data.responseType === "success" && data.status >= 200 && data.status < 300) {
+          let body = null;
+          if (data.bodyJsonString) {
+            try {
+              body = JSON.parse(data.bodyJsonString);
+            } catch {
+              body = data.bodyJsonString;
+            }
+          }
+          finish(resolve, body);
+          return;
+        }
+        const message = data.error || data.bodyJsonString || `Electron command failed with status ${data.status || "unknown"}`;
+        const error = new Error(message);
+        error.status = data.status;
+        error.errorCode = data.errorCode;
+        finish(reject, error);
+      };
+      const timer = setTimeout(() => finish(reject, new Error(`${command} 超时`)), timeoutMs);
+      window.addEventListener("message", handleMessage);
+      try {
+        Promise.resolve(bridge.sendMessageFromView({
+          type: "fetch",
+          requestId,
+          method: "POST",
+          url,
+          body: JSON.stringify(payload || {}),
+        })).catch((error) => finish(reject, error));
+      } catch (error) {
+        finish(reject, error);
+      }
+    });
+  }
+
+  async function deleteRemoteHostThread(row, button, ref) {
+    const hostId = rowHostId(row);
+    const conversationId = electronConversationId(ref);
+    if (!hostId || hostId === "local" || !conversationId) {
+      throw new Error("缺少远程主机或会话 ID");
+    }
+    await postElectronCommand("delete-archived-conversation", { hostId, conversationId });
+    removeDeletedRow(row, button, ref);
+    showToast("已通过远程主机删除", null);
+  }
+
   function updateDeleteButtonOffsets() {
     sessionRows().forEach((row) => {
       const hasArchiveConfirm = Array.from(row.querySelectorAll("button")).some((button) => {
@@ -6969,10 +7080,25 @@
     confirmDelete(ref.title).then(async (confirmed) => {
       if (!confirmed) return;
       releaseDeleteFocus(row, button);
+      if (isRemoteHostRow(row)) {
+        try {
+          await deleteRemoteHostThread(row, button, ref);
+        } catch (error) {
+          if (electronCommandUnsupported(error) && archiveRemoteRowFallback(row)) {
+            showToast("远程硬删除暂不可用，已改为归档；重启 Codex 后可在已归档对话中永久删除", null);
+            return;
+          }
+          showToast(`远程删除失败：${error?.message || error}`, null);
+        }
+        return;
+      }
       const result = await postJson("/delete", ref);
       if (result.status === "server_deleted" || result.status === "local_deleted") {
         removeDeletedRow(row, button, ref);
         showToast(result.message || "删除成功", result.undo_token);
+      } else if (isThreadMissingResult(result)) {
+        await removeOrphanedProjectedRow(row, button, ref);
+        showToast("已移除本地列表中的失效会话", null);
       } else {
         showToast(result.message || "删除失败", null);
       }
