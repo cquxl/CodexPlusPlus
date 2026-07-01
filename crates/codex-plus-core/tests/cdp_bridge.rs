@@ -994,6 +994,32 @@ fn injection_script_does_not_add_delete_controls_on_archived_page() {
 }
 
 #[test]
+fn injection_script_routes_remote_host_deletes_through_electron_bridge() {
+    let script = assets::injection_script(57321);
+
+    assert!(script.contains("data-app-action-sidebar-thread-host-id"));
+    assert!(script.contains("function postElectronCommand"));
+    assert!(script.contains("vscode://codex/${command}"));
+    assert!(script.contains("\"delete-archived-conversation\""));
+    assert!(script.contains("function deleteRemoteHostThread"));
+    assert!(script.contains("hostId !== \"local\""));
+    assert!(script.contains("已通过远程主机删除"));
+    assert!(script.contains("远程硬删除暂不可用，已改为归档"));
+}
+
+#[test]
+fn injection_script_cleans_orphaned_projected_rows_when_thread_is_missing() {
+    let script = assets::injection_script(57321);
+
+    assert!(script.contains("function isThreadMissingResult"));
+    assert!(script.contains("Thread not found in local storage"));
+    assert!(script.contains("function removeOrphanedProjectedRow"));
+    assert!(script.contains("setProjectlessThreadIds(ref, \"remove\")"));
+    assert!(script.contains("clearThreadWorkspaceHints(ref)"));
+    assert!(script.contains("已移除本地列表中的失效会话"));
+}
+
+#[test]
 fn injection_script_unlocks_custom_model_catalog() {
     let script = assets::injection_script(57321);
 
