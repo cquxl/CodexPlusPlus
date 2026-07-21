@@ -1000,7 +1000,11 @@ fn injection_script_routes_remote_host_deletes_through_electron_bridge() {
     assert!(script.contains("data-app-action-sidebar-thread-host-id"));
     assert!(script.contains("function postElectronCommand"));
     assert!(script.contains("vscode://codex/${command}"));
-    assert!(script.contains("\"delete-archived-conversation\""));
+    assert!(script.contains("\"delete-archived-thread\""));
+    assert!(script.contains("threadId: conversationId"));
+    assert!(script.contains("deletedThreadIds.includes(conversationId)"));
+    assert!(script.contains("归档(?:对话|任务)"));
+    assert!(script.contains("Archive (?:conversation|task)"));
     assert!(script.contains("function deleteRemoteHostThread"));
     assert!(script.contains("hostId !== \"local\""));
     assert!(script.contains("已通过远程主机删除"));

@@ -8360,7 +8360,7 @@
     return [...row.querySelectorAll("button,[role='button']")].find((node) => {
       if (node.classList?.contains(buttonClass)) return false;
       const label = `${node.getAttribute("aria-label") || ""} ${node.getAttribute("title") || ""} ${node.textContent || ""}`;
-      return /归档对话|Archive conversation/i.test(label);
+      return /归档(?:对话|任务)|Archive (?:conversation|task)/i.test(label);
     }) || null;
   }
 
@@ -8433,9 +8433,31 @@
     if (!hostId || hostId === "local" || !conversationId) {
       throw new Error("缺少远程主机或会话 ID");
     }
-    await postElectronCommand("delete-archived-conversation", { hostId, conversationId });
-    removeDeletedRow(row, button, ref);
-    showToast("已通过远程主机删除", null);
+    const archiveButton = nativeArchiveButtonFromRow(row);
+    if (!archiveButton) {
+      throw new Error("未找到远程任务的原生归档按钮");
+    }
+    archiveButton.click();
+
+    let lastResponse = null;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      lastResponse = await postElectronCommand("delete-archived-thread", {
+        hostId,
+        threadId: conversationId,
+      });
+      const deletedThreadIds = Array.isArray(lastResponse?.deletedThreadIds)
+        ? lastResponse.deletedThreadIds.map((id) => String(id || ""))
+        : [];
+      if (deletedThreadIds.includes(conversationId)) {
+        removeDeletedRow(row, button, ref);
+        showToast("已通过远程主机删除", null);
+        return;
+      }
+    }
+    throw new Error(`远程任务已归档，但未确认永久删除：${conversationId}`);
   }
 
   function updateDeleteButtonOffsets() {
@@ -8463,7 +8485,7 @@
         try {
           await deleteRemoteHostThread(row, button, ref);
         } catch (error) {
-          if (electronCommandUnsupported(error) && archiveRemoteRowFallback(row)) {
+          if (electronCommandUnsupported(error) && (!row.isConnected || archiveRemoteRowFallback(row))) {
             showToast("远程硬删除暂不可用，已改为归档；重启 Codex 后可在已归档对话中永久删除", null);
             return;
           }
